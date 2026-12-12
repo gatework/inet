@@ -65,6 +65,54 @@ class DnsCacheTest < Minitest::Test
     assert_empty store.entries
   end
 
+  def test_cache_key_ignores_object_order_but_respects_array_and_server_order
+    store = Cache.new
+    servers = %w[192.0.2.53 192.0.2.54]
+    nested = { "id" => 42, "tags" => %w[a b] }
+    context = { "tenant" => "test", "devices" => [nested] }
+    reordered = { "devices" => [nested.to_a.reverse.to_h], "tenant" => "test" }
+    options = { store: store, servers: servers, transport: ->(*) { [["192.0.2.1"], 60] } }
+    original = Inet::DnsResolver.new(**options, context: context).resolve("a.test")
+    assert_equal %w[inet dns-v2], store.entries.keys.first.take(2)
+    reader = Inet::DnsResolver.new(**options, context: reordered, transport: ->(*) { flunk "cache miss" })
+    assert_equal original, reader.resolve("a.test")
+    nested.fetch("tags").reverse!
+    Inet::DnsResolver.new(**options, context: context).resolve("a.test")
+    Inet::DnsResolver.new(**options, context: context, servers: servers.reverse).resolve("a.test")
+    assert_equal 3, store.entries.size
+  end
+
+  def test_corrupt_cache_entries_are_misses
+    store = Cache.new
+    calls = 0
+    transport = lambda do |*_args|
+      calls += 1
+      [["192.0.2.1"], 60]
+    end
+    options = { store: store, servers: ["192.0.2.53"], transport: transport, clock: -> { Time.utc(2026) } }
+    valid = Inet::DnsResolver.new(**options).resolve("a.test")
+    key = store.entries.keys.first
+    invalid = valid.keys.map { |field| valid.except(field) }
+    invalid.push([], "bogus", valid.merge("source" => {}), valid.merge("status" => "unknown"),
+                 valid.merge("addresses" => []), valid.merge("addresses" => ["::1"]),
+                 valid.merge("expires_at" => "never"), valid.merge("resolved_at" => nil),
+                 valid.merge("resolved_at" => valid.fetch("expires_at")), valid.merge("error" => false))
+    invalid.each do |entry|
+      store.entries[key] = entry
+      assert_equal valid, Inet::DnsResolver.new(**options).resolve("a.test")
+    end
+    assert_equal invalid.size + 1, calls
+  end
+
+  def test_store_errors_are_not_treated_as_invalid_records
+    store = Cache.new
+    resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], store: store, transport: ->(*) { flunk "query" })
+    store.stub(:read, ->(*) { raise ArgumentError, "store option" }) do
+      error = assert_raises(ArgumentError) { resolver.resolve("a.test") }
+      assert_equal "store option", error.message
+    end
+  end
+
   def test_cache_partitions_devices_and_resolver_views_and_failures_are_retried_after_a_short_ttl
     now = Time.utc(2026, 9, 16, 12)
     store = Cache.new

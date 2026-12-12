@@ -49,6 +49,45 @@ class DnsResolverTest < Minitest::Test
     assert_raises(FrozenError) { answer.fetch("source").fetch("tenant").replace("changed") }
   end
 
+  def test_only_string_keyed_json_objects_are_valid_contexts
+    cycle = {}
+    cycle["self"] = cycle
+    [nil, [], "text", { device: 1 }, { "list" => [{ id: 2 }] }, { "id" => :symbol },
+     { "time" => Time.utc(2026) }, { "nan" => Float::NAN }, { "inf" => Float::INFINITY }, cycle].each do |value|
+      assert_raises(ArgumentError) { Inet::DnsResolver.new(context: value, servers: ["192.0.2.53"]) }
+    end
+    data = { "values" => [nil, true, false, 1.5, 42, "a"] }
+    resolver = Inet::DnsResolver.new(context: data, servers: ["192.0.2.53"])
+    assert_equal data.fetch("values"), resolver.context.fetch("values")
+    assert_predicate resolver.context.fetch("values").last, :frozen?
+  end
+
+  def test_explicit_servers_must_be_host_addresses_and_are_canonicalized
+    ["192.0.2.53/24", "::1/128", "dns.test", 1, false, nil].each do |invalid|
+      assert_raises(ArgumentError) { Inet::DnsResolver.new(servers: [invalid]) }
+    end
+    assert_raises(ArgumentError) { Inet::DnsResolver.new(servers: Array.new(4, "192.0.2.53")) }
+    servers = [+"[2001:0DB8::0053]", "192.0.2.53"]
+    dns = FakeDns.new({})
+    resolver = Inet::DnsResolver.new(servers: servers, dns_class: dns, context: { "source" => "user", "servers" => [] })
+    servers.first.clear
+    resolver.resolve("a.test")
+    assert_equal %w[2001:db8::53 192.0.2.53], dns.options.fetch(:nameserver)
+    assert_equal "device", resolver.context.fetch("source")
+    assert_equal dns.options.fetch(:nameserver), resolver.context.fetch("servers")
+  end
+
+  def test_no_configured_nameservers_still_uses_system_defaults
+    dns = FakeDns.new({})
+    Resolv::DNS::Config.stub(:default_config_hash, {}) do
+      resolver = Inet::DnsResolver.new(dns_class: dns)
+      assert_equal "system", resolver.context.fetch("source")
+      assert_empty resolver.context.fetch("servers")
+      assert_equal "unresolved", resolver.resolve("a.test").fetch("status")
+      assert_empty dns.options.fetch(:nameserver)
+    end
+  end
+
   def test_cname_ttl_limits_a_records_and_cycles_or_missing_answers_stay_unknown
     dns = FakeDns.new(
       ["alias.test.", CNAME] => [CnameRecord.new("TARGET.test.", 20)],

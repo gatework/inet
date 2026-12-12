@@ -1,96 +1,57 @@
 # frozen_string_literal: true
 
 require "resolv"
-require "digest"
-require "json"
 require "time"
 require_relative "ipaddr"
 require_relative "domain_name"
+require_relative "dns_resolver/cache"
 
 module Inet
   # 按调用方上下文和 DNS 视角缓存有期限的证据；不把 DNS 失败解释为空地址。
   class DnsResolver
     FAILURE_TTL = 15
     MAX_CNAME_DEPTH = 8
-    CACHE_SWEEP_INTERVAL = 15
-    CachedAnswer = Data.define(:answer, :expires_at) do
-      def fresh?(now) = expires_at > now
-    end
-    private_constant :CACHE_SWEEP_INTERVAL, :CachedAnswer
-
-    attr_reader :context
 
     def initialize(context: {}, servers: nil, store: nil, clock: -> { Time.now }, transport: nil, dns_class: Resolv::DNS)
-      servers = Array(servers)
-      raise ArgumentError, "DNS servers must contain at most three IP addresses" if servers.size > 3
-
-      servers.each { |server| ::IPAddr.new(server) }
-      @servers = servers.map { |server| server.to_s.dup.freeze }.freeze
-      @store = store
+      @servers = normalize_servers(servers)
+      @cache = Cache.new(context: build_context(context), store: store)
       @clock = clock
       @transport = transport
       @dns_class = dns_class
-      effective = if @servers.empty?
-                    Resolv::DNS::Config.default_config_hash.fetch(:nameserver).map do |server|
-                      server.dup.freeze
-                    end.freeze
-                  else
-                    @servers
-                  end
-      source = @servers.empty? ? "system" : "device"
-      @context = deep_frozen_copy(context.merge("source" => source, "servers" => effective))
-      @cache_scope = Digest::SHA256.hexdigest(JSON.generate(@context)).freeze
-      @local_cache = {}
     end
 
-    # 本地记录过期后仍需查共享缓存，其他实例可能已经刷新了同名记录。
+    def context = @cache.context
+
     def resolve(domain)
       name = DomainName.normalize(domain).freeze
       now = @clock.call
-      prune_expired(now)
-      local = @local_cache[name]
-      return local.answer if local&.fresh?(now)
-
-      @local_cache.delete(name)
-      key = cache_key(name)
-      entry = read_cached_answer(key, now)
-      unless entry
-        answer = lookup(name, now)
-        entry = CachedAnswer.new(answer, Time.iso8601(answer.fetch("expires_at")))
-        return answer unless entry.fresh?(now)
-
-        @store&.write(key, answer, expires_in: entry.expires_at - now)
-      end
-      @local_cache[name] = entry
-      entry.answer
+      @cache.fetch_answer(name, now) { lookup(name, now) }
     end
 
     private
 
-    def cache_key(name) = ["inet", "dns-v1", @cache_scope, name]
+    def normalize_servers(servers)
+      servers = [servers] if servers.is_a?(String)
+      servers = [] if servers.nil?
+      unless servers.is_a?(Array) && servers.size <= 3
+        raise ArgumentError, "DNS servers must contain at most three IP addresses"
+      end
 
-    # 按需批量回收其他域名的过期记录，不为每次命中遍历整个缓存。
-    def prune_expired(now)
-      return if @next_sweep_at && now < @next_sweep_at
+      servers.map do |server|
+        raise ArgumentError, "Expected a DNS server host address" if !server.is_a?(String) || server.include?("/")
 
-      @local_cache.delete_if { |_name, entry| !entry.fresh?(now) }
-      @next_sweep_at = now + CACHE_SWEEP_INTERVAL
+        ::IPAddr.new(server).to_s.freeze
+      end.freeze
     end
 
-    def read_cached_answer(key, now)
-      answer = @store&.read(key)
-      return unless answer
+    def build_context(context)
+      raise ArgumentError, "DNS context must be a JSON object" unless context.is_a?(Hash)
 
-      expires_at = Time.iso8601(answer.fetch("expires_at"))
-      CachedAnswer.new(deep_frozen_copy(answer), expires_at) if expires_at > now
-    end
-
-    # 缓存编码器不保留冻结状态；复制恢复每层 JSON 值，避免调用方改写 DNS 证据。
-    def deep_frozen_copy(value)
-      case value
-      when Hash then value.to_h { |key, item| [key, deep_frozen_copy(item)] }.freeze
-      when Array then value.map { |item| deep_frozen_copy(item) }.freeze
-      else value.dup.freeze
+      if @servers.empty?
+        effective_servers = Array(Resolv::DNS::Config.default_config_hash.fetch(:nameserver, []))
+        context.merge("source" => "system", "servers" => effective_servers)
+      else
+        context.merge("source" => "device", "servers" => @servers)
       end
     end
 
