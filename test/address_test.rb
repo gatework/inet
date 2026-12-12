@@ -41,12 +41,35 @@ class AddressTest < Minitest::Test
     assert_raises(ArgumentError) { ip.new("::1", Socket::AF_INET6) }
   end
 
-  def test_ports_and_protocol_service_encoding
+  def test_empty_sets_and_last_addresses_in_each_family
+    assert_empty Inet::IPAddr.cidrs(Inet::Set.new)
+    assert_empty Inet::IPv6.ranges(Inet::Set.new)
+    assert_equal [["255.255.255.255", 32]], Inet::IPAddr.cidrs(Inet::IPAddr.parse("255.255.255.255"))
+    last = (2**128) - 1
+    assert_equal [[Inet::IPv6.from_i(last), Inet::IPv6.from_i(last)]], Inet::IPv6.ranges(Inet::Set.new(last..last))
+  end
+
+  def test_mapped_ipv6_is_not_an_ipv4_interval
+    mapped = Inet::IPAddr.new("192.0.2.9").ipv4_mapped
+    assert_kind_of IPAddr, mapped
+    assert_predicate mapped, :ipv6?
+    assert_raises(ArgumentError) { mapped.to_set }
+  end
+
+  def test_port_ranges
     ip = Inet::IPAddr
     ["80-90", "90 80", 80..90, 80...91].each do |value|
       assert_equal Inet::Set.new(80..90), ip.ports(value)
     end
     assert_equal Inet::Set.new(53..53), ip.ports(53)
+  end
+
+  def test_wildcard_service_validates_ports_and_keeps_nonzero_protocol_numbers_decimal
+    assert_equal Inet::IPAddr.service("any"), Inet::IPAddr.service("ANY/0-65535")
+    assert_equal Inet::IPAddr.service("tcp/80"), Inet::IPAddr.service("006/080")
+    assert_equal Inet::IPAddr.service("udp/53"), Inet::IPAddr.service("017/053")
+    assert_raises(ArgumentError) { Inet::IPAddr.service("any/65536") }
+    assert_raises(ArgumentError) { Inet::IPAddr.service("0/") }
   end
 
   def test_protocol_service_encoding

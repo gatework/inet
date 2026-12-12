@@ -3,10 +3,41 @@
 require_relative "test_helper"
 
 class DnsResolverTest < Minitest::Test
+  CnameRecord = Data.define(:name, :ttl)
+  AddressRecord = Data.define(:address, :ttl)
+  CNAME = Resolv::DNS::Resource::IN::CNAME
+  A = Resolv::DNS::Resource::IN::A
+
+  class FakeDns
+    attr_reader :options, :queries
+    attr_accessor :timeouts
+
+    def initialize(records)
+      @records = records
+      @queries = []
+    end
+
+    def open(**options)
+      @options = options
+      yield self
+    end
+
+    def getresources(name, type)
+      @queries << [name, type]
+      @records.fetch([name, type], [])
+    end
+  end
+
   class Cache
+    attr_reader :entries, :last_ttl
+
     def initialize = @entries = {}
     def read(key) = @entries[key]
-    def write(key, value, **_options) = @entries[key] = Marshal.load(Marshal.dump(value))
+
+    def write(key, value, expires_in:)
+      @last_ttl = expires_in
+      @entries[key] = Marshal.load(Marshal.dump(value))
+    end
   end
 
   def test_default_clock_and_context_work_without_active_support
@@ -31,29 +62,52 @@ class DnsResolverTest < Minitest::Test
   end
 
   def test_cname_ttl_limits_a_records_and_cycles_or_missing_answers_stay_unknown
-    cname = Struct.new(:name, :ttl)
-    address = Struct.new(:address, :ttl)
-    records = {
-      ["alias.test.", Resolv::DNS::Resource::IN::CNAME] => [cname.new("target.test", 20)],
-      ["target.test.",
-       Resolv::DNS::Resource::IN::A] => [address.new("192.0.2.2", 60), address.new("192.0.2.1", 120)],
-      ["cycle.test.", Resolv::DNS::Resource::IN::CNAME] => [cname.new("cycle.test", 60)]
-    }
-    fake = Object.new
-    fake.define_singleton_method(:timeouts=) { |value| value }
-    fake.define_singleton_method(:getresources) { |name, type| records.fetch([name, type], []) }
+    dns = FakeDns.new(
+      ["alias.test.", CNAME] => [CnameRecord.new("TARGET.test.", 20)],
+      ["target.test.", A] => [AddressRecord.new("192.0.2.2", 60), AddressRecord.new("192.0.2.1", 120)],
+      ["cycle.test.", CNAME] => [CnameRecord.new("cycle.test", 60)]
+    )
     now = Time.utc(2026, 9, 16, 12)
-    client = Object.new
-    client.define_singleton_method(:open) { |**_options, &block| block.call(fake) }
-    resolver = Inet::DnsResolver.new(context: { "device_id" => 1 }, servers: ["192.0.2.53"], clock: lambda {
-      now
-    }, dns_class: client)
+    resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], clock: -> { now }, dns_class: dns)
     answer = resolver.resolve("ALIAS.test.")
+    assert_equal({ nameserver: ["192.0.2.53"], search: [], ndots: 1, raise_timeout_errors: true }, dns.options)
+    assert_equal 1, dns.timeouts
     assert_equal ["192.0.2.1", "192.0.2.2"], answer.fetch("addresses")
     assert_equal now + 20, Time.iso8601(answer.fetch("expires_at"))
     assert_equal "unresolved", resolver.resolve("cycle.test").fetch("status")
     assert_equal "unresolved", resolver.resolve("missing.test").fetch("status")
     assert_equal "unsupported", resolver.resolve("*.example.test").fetch("status")
+  end
+
+  def test_a_ttl_can_be_shorter_than_every_alias
+    dns = FakeDns.new(
+      ["alias.test.", CNAME] => [CnameRecord.new("next.test", 60)],
+      ["next.test.", CNAME] => [CnameRecord.new("target.test", 30)],
+      ["target.test.", A] => [AddressRecord.new("192.0.2.1", 10), AddressRecord.new("192.0.2.1", 90)]
+    )
+    now = Time.utc(2026, 9, 16, 12)
+    resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], clock: -> { now }, dns_class: dns)
+    answer = resolver.resolve("alias.test")
+    assert_equal ["192.0.2.1"], answer.fetch("addresses")
+    assert_equal now + 10, Time.iso8601(answer.fetch("expires_at"))
+    assert_equal ["target.test.", A], dns.queries.last
+  end
+
+  def test_shared_answer_is_copied_and_frozen_after_deserialization
+    store = Cache.new
+    options = { servers: ["192.0.2.53"], store: store, context: { "groups" => ["one"] },
+                clock: -> { Time.utc(2026, 9, 16) } }
+    original = Inet::DnsResolver.new(**options, transport: ->(*) { [["192.0.2.1"], 60] }).resolve("a.test")
+    reader = Inet::DnsResolver.new(**options, transport: ->(*) { flunk "cache miss" })
+    answer = reader.resolve("A.TEST.")
+    assert_equal 60, store.last_ttl
+    assert_equal original, answer
+    assert_same answer, reader.resolve("a.test")
+    assert_predicate answer, :frozen?
+    assert_raises(FrozenError) { answer.fetch("addresses").first.clear }
+    assert_raises(FrozenError) { answer.fetch("source").fetch("groups") << "two" }
+    store.entries.values.first.fetch("addresses").clear
+    assert_equal ["192.0.2.1"], answer.fetch("addresses")
   end
 
   def test_cache_partitions_devices_and_resolver_views_and_failures_are_retried_after_a_short_ttl

@@ -33,6 +33,20 @@ class SetTest < Minitest::Test
     end
   end
 
+  def test_enumeration_and_marshal_use_intervals_even_for_large_values
+    set = Inet::Set.new(0...(2**128))
+    assert_equal [0..((2**128) - 1)], set.marshal_dump
+    assert_equal set.marshal_dump, set.each.to_a
+    assert_equal 2**128, set.cardinality
+    assert_equal 0, Inet::Set.new.cardinality
+    assert_equal 1, set.size
+  end
+
+  def test_minmax_with_a_comparator_preserves_enumerable_behavior
+    set = Inet::Set.new(1..5, 9..9)
+    assert_equal([9..9, 1..5], set.minmax { |left, right| left.size <=> right.size })
+  end
+
   def test_relations_and_operand_validation
     outer = Inet::Set.new(1..10)
     inner = Inet::Set.new(2..3, 7..8)
