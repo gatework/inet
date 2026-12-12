@@ -16,7 +16,8 @@ class DnsTransportTest < Minitest::Test
       assert_same answer, reader.resolve("a.test")
     end
 
-    [[], ["::1"], ["192.0.2.1", "not an IP"], ["192.0.2.1/24"], [nil]].each do |addresses|
+    [[], ["::1"], ["192.0.2.1", "not an IP"], ["192.0.2.1/24"], [nil], ["ANY"],
+     ["192.0.2.1".encode("UTF-16LE")]].each do |addresses|
       answer = resolver(->(*) { [addresses, 60] }).resolve("a.test")
       assert_equal "unresolved", answer.fetch("status")
       assert_empty answer.fetch("addresses")

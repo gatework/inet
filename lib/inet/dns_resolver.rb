@@ -38,7 +38,9 @@ module Inet
       end
 
       servers.map do |server|
-        raise ArgumentError, "Expected a DNS server host address" if !server.is_a?(String) || server.include?("/")
+        unless server.is_a?(String) && server.ascii_only? && !server.include?("/")
+          raise ArgumentError, "Expected a DNS server host address"
+        end
 
         ::IPAddr.new(server).to_s.freeze
       end.freeze
@@ -89,7 +91,14 @@ module Inet
     end
 
     def normalize_addresses(addresses)
-      addresses.map { |ip| IPAddr.from_i(IPAddr.to_i(ip)) }.uniq.sort
+      # A 记录只允许点分十进制文本，设备地址的 any 和掩码在这里没有含义。
+      addresses.map do |ip|
+        unless ip.is_a?(String) && ip.ascii_only? && /\A[0-9.]+\z/.match?(ip)
+          raise Resolv::ResolvError, "Invalid A record: #{ip.inspect}"
+        end
+
+        IPAddr.new(ip).to_s
+      end.uniq.sort
     rescue ArgumentError => error
       raise Resolv::ResolvError, "Invalid A record: #{error.message}"
     end

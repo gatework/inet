@@ -6,7 +6,10 @@ module Inet
     module_function
 
     def normalize(value)
-      name = value.to_s.downcase(:ascii)
+      text = value.to_s
+      return text.dup unless text.encoding.ascii_compatible?
+
+      name = text.downcase(:ascii)
       # 一个尾点表示根域；多个尾点是空标签，跨层重复归一化也不能把它变成合法名称。
       name.end_with?("..") ? name : name.delete_suffix(".")
     end
@@ -29,7 +32,7 @@ module Inet
     end
 
     def valid_wildcard?(name)
-      name.start_with?("*.") && valid_name?(name.delete_prefix("*."))
+      name.ascii_only? && name.start_with?("*.") && valid_name?(name.delete_prefix("*."))
     end
     private_class_method :valid_name?, :valid_wildcard?
   end

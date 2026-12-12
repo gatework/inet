@@ -2,8 +2,9 @@
 
 require "digest"
 require "json"
+require "resolv"
 require "time"
-require_relative "../ipaddr"
+require_relative "../domain_name"
 
 module Inet
   class DnsResolver
@@ -11,6 +12,7 @@ module Inet
     class Cache
       SWEEP_INTERVAL = 15
       MAX_JSON_DEPTH = 100
+      ANSWER_FIELDS = %w[status addresses resolved_at expires_at source error].freeze
       Entry = Data.define(:answer, :expires_at) do
         def fresh?(now) = expires_at > now
       end
@@ -34,7 +36,7 @@ module Inet
 
         @local_cache.delete(name)
         key = cache_key(name)
-        entry = read_cached_answer(@store&.read(key), now)
+        entry = read_cached_answer(@store&.read(key), name, now)
         unless entry
           answer = yield
           entry = Entry.new(answer, Time.iso8601(answer.fetch("expires_at")))
@@ -59,30 +61,33 @@ module Inet
       end
 
       # 只忽略损坏的条目。存储后端自身的异常由调用方处理。
-      def read_cached_answer(answer, now)
-        return unless answer.is_a?(Hash) && context.eql?(answer.fetch("source"))
+      def read_cached_answer(answer, name, now)
+        return unless answer.is_a?(Hash) && answer.size == ANSWER_FIELDS.size
+        return unless context.eql?(answer.fetch("source"))
 
         expires_at = Time.iso8601(answer.fetch("expires_at"))
         return if expires_at <= now || Time.iso8601(answer.fetch("resolved_at")) >= expires_at
-        return unless valid_payload?(answer)
+        return unless valid_payload?(answer, name)
 
-        Entry.new(deep_frozen_copy(answer), expires_at)
+        copy = ANSWER_FIELDS.to_h { |field| [field, deep_frozen_copy(answer.fetch(field))] }
+        Entry.new(copy.freeze, expires_at)
       rescue KeyError, ArgumentError, TypeError, EncodingError
         nil
       end
 
-      def valid_payload?(answer)
-        addresses = answer.fetch("addresses")
-        error = answer.fetch("error")
-        case answer.fetch("status")
-        when "resolved"
-          error.nil? && addresses.is_a?(Array) && !addresses.empty? &&
-            addresses.all? { |ip| IPAddr.from_i(IPAddr.to_i(ip)) == ip }
-        when "unresolved", "unsupported"
-          addresses == [] && error.is_a?(String)
-        else
-          false
-        end
+      def valid_payload?(answer, name)
+        status, addresses, error = answer.fetch_values("status", "addresses", "error")
+        supported = DomainName.exact?(name)
+        return supported && error.nil? && valid_addresses?(addresses) if status == "resolved"
+
+        status == (supported ? "unresolved" : "unsupported") && addresses == [] && error.is_a?(String)
+      end
+
+      def valid_addresses?(addresses)
+        return false unless addresses.is_a?(Array) && !addresses.empty?
+        return false unless addresses.all? { |ip| ip.is_a?(String) && Resolv::IPv4::Regex.match?(ip) }
+
+        addresses.each_cons(2).all? { |left, right| left < right }
       end
 
       # JSON 对象的键排序后再生成摘要。数组顺序（尤其是服务器优先级）原样保留。

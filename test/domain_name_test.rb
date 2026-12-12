@@ -32,5 +32,7 @@ class DomainNameTest < Minitest::Test
     refute Inet::DomainName.matches?("K.test", "k.test")
     refute Inet::DomainName.matches?("*.k.test", "a.K.test")
     assert Inet::DomainName.matches?("*.K.test", "A.k.TEST.")
+    refute Inet::DomainName.exact?("k.test".encode("UTF-16LE"))
+    refute Inet::DomainName.wildcard?("*.k.test".encode("UTF-16LE"))
   end
 end

@@ -24,6 +24,7 @@ class DnsCacheTest < Minitest::Test
     answer = reader.resolve("A.TEST.")
     assert_equal 60, store.last_ttl
     assert_equal original, answer
+    assert_equal original.keys, answer.keys
     assert_same answer, reader.resolve("a.test")
     assert_predicate answer, :frozen?
     assert_raises(FrozenError) { answer.fetch("addresses").first.clear }
@@ -95,6 +96,8 @@ class DnsCacheTest < Minitest::Test
     invalid = valid.keys.map { |field| valid.except(field) }
     invalid.push([], "bogus", valid.merge("source" => {}), valid.merge("status" => "unknown"),
                  valid.merge("addresses" => []), valid.merge("addresses" => ["::1"]),
+                 valid.merge("addresses" => %w[192.0.2.1 192.0.2.1]), valid.merge("extra" => true),
+                 valid.merge("status" => "unsupported", "addresses" => [], "error" => "wrong status"),
                  valid.merge("expires_at" => "never"), valid.merge("resolved_at" => nil),
                  valid.merge("resolved_at" => valid.fetch("expires_at")), valid.merge("error" => false))
     invalid.each do |entry|
@@ -102,6 +105,19 @@ class DnsCacheTest < Minitest::Test
       assert_equal valid, Inet::DnsResolver.new(**options).resolve("a.test")
     end
     assert_equal invalid.size + 1, calls
+  end
+
+  def test_positive_answer_is_invalid_for_an_unsupported_domain
+    store = Cache.new
+    options = { servers: ["192.0.2.53"], store: store, transport: ->(*) { [["192.0.2.1"], 60] } }
+    writer = Inet::DnsResolver.new(**options)
+    valid = writer.resolve("a.test")
+    unsupported = writer.resolve("*.a.test")
+    key = store.entries.keys.find { |candidate| candidate.last == "*.a.test" }
+    store.entries[key] = valid
+    reader = Inet::DnsResolver.new(**options, transport: ->(*) { flunk "wildcard queried" })
+    assert_equal "unsupported", reader.resolve("*.a.test").fetch("status")
+    assert_equal unsupported.fetch("error"), store.read(key).fetch("error")
   end
 
   def test_store_errors_are_not_treated_as_invalid_records
