@@ -53,7 +53,7 @@ module Inet
       set.map { |range| [from_i(range.begin), from_i(range.end)] }
     end
 
-    def range_expression?(value) = value.is_a?(String) && value.include?("-")
+    def range_expression?(value) = value.is_a?(String) && value.ascii_only? && value.include?("-")
 
     def parse_range(value)
       parts = value.split("-", -1)
@@ -64,7 +64,7 @@ module Inet
     end
 
     def validate_text!(value)
-      return if value.is_a?(String) && value == value.strip && !value.include?("%")
+      return if value.is_a?(String) && value.ascii_only? && value == value.strip && !value.include?("%")
 
       raise ArgumentError, "Invalid IPv6 address"
     end

@@ -85,7 +85,7 @@ module Inet
 
     def normalize_ttl(ttl)
       return [ttl, 0].max if ttl.is_a?(Integer)
-      return Integer(ttl, 10) if ttl.is_a?(String) && /\A[0-9]+\z/.match?(ttl)
+      return Integer(ttl, 10) if ttl.is_a?(String) && ttl.ascii_only? && /\A[0-9]+\z/.match?(ttl)
 
       raise ArgumentError, "DNS TTL must be an integer number of seconds"
     end

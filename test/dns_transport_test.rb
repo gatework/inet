@@ -44,7 +44,7 @@ class DnsTransportTest < Minitest::Test
     [nil, {}, [nil, 1], [addresses], [addresses, 1, 2], ["192.0.2.1", 1]].each do |result|
       assert_raises(ArgumentError) { resolver(->(*) { result }).resolve("a.test") }
     end
-    [nil, false, 0.5, "0x10", "1_0", "x"].each do |ttl|
+    [nil, false, 0.5, "0x10", "1_0", "x", "20".encode("UTF-16LE")].each do |ttl|
       assert_raises(ArgumentError) { resolver(->(*) { [addresses, ttl] }).resolve("a.test") }
     end
   end

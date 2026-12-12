@@ -47,7 +47,7 @@ allowed.cardinality # => 5
 - `each.size` 返回区间段数。无块 `minmax` 返回整数端点对，空集合返回 `[nil, nil]`，传入比较块时仍比较区间。`member?` 对整数与 `include?` 等价，旧的非整数用法在迁移期保留并发出 Ruby 弃用警告。要判断某个区间是否恰好是规范化后的一段，请使用 `set.ranges.include?(range)`。
 
 `IPAddr.cidrs` 和 `IPv6.ranges` 只接受对应地址范围内的 `Inet::Set`，空集合返回 `[]`。非法地址、超范围值和不支持的类型抛出 `ArgumentError`（包括标准库 `IPAddr` 的对应子类）。集合自身不区分 IPv4、IPv6、端口或服务，调用方须保持同一数值空间，避免跨类型混算。
-可分别 `require "inet/ipaddr"`、`require "inet/ipv6"` 或 `require "inet/set"`。
+地址、掩码、协议及端口的文本输入须为 ASCII。可分别 `require "inet/ipaddr"`、`require "inet/ipv6"` 或 `require "inet/set"`。
 
 这三个模块迁自 Gatework 的 algosec-rb，保留其公共方法与运算行为；最低 Ruby 版本自带的 `Range#overlap?` 替代原 ActiveSupport 加载。源代码采用 MIT 许可证，版权声明见 [LICENSE](LICENSE)。
 

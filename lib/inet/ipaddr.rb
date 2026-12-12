@@ -7,10 +7,6 @@ module Inet
   # 在标准 IPAddr 能力上补充防火墙所需的 IPv4 和服务范围运算。
   class IPAddr < ::IPAddr
     IPV4_MAX = ::IPAddr::IN4MASK
-    DOTTED_DECIMAL = /[0-9]+(?:\.[0-9]+){3}/
-    IPV4_EXPRESSION = %r{\A#{DOTTED_DECIMAL}(?:/(?:[0-9]+|#{DOTTED_DECIMAL}))?\z}
-    private_constant :DOTTED_DECIMAL, :IPV4_EXPRESSION
-
     PORT_MAX = (1 << 16) - 1
     SERVICE_MAX = (1 << 24) - 1
     # 服务编码中反复使用的协议号集中命名，避免上层散落裸数字。
@@ -21,21 +17,24 @@ module Inet
     UDP = 17
     PROTOCOL_NUMBERS = { "tcp" => TCP, "udp" => UDP, "icmp" => ICMP, "icmpv6" => ICMPV6,
                          "ms-rpc-tcp" => TCP, "ms-rpc-udp" => UDP }.freeze
+
+    DOTTED_DECIMAL = /[0-9]+(?:\.[0-9]+){3}/
+    IPV4_EXPRESSION = %r{\A#{DOTTED_DECIMAL}(?:/(?:[0-9]+|#{DOTTED_DECIMAL}))?\z}
     LEGACY_ZERO = /\A00+\z/
-    private_constant :LEGACY_ZERO
+    private_constant :DOTTED_DECIMAL, :IPV4_EXPRESSION, :LEGACY_ZERO
 
     # 规范化 IPv4 输入，并拒绝 IPv6、非法前缀及非十进制设备写法。
     def initialize(address = "0.0.0.0", family = Socket::AF_INET)
       raise ArgumentError, "Expected IPv4" unless [Socket::AF_INET, Socket::AF_UNSPEC].include?(family)
 
-      if address.is_a?(String)
+      if address.is_a?(String) && address.ascii_only?
         address = address.sub(%r{\Aany(?=/|\z)}i, "0.0.0.0")
         raise ArgumentError, "Invalid IPv4 expression: #{address.inspect}" unless IPV4_EXPRESSION.match?(address)
 
         # 设备格式把带前导零的八位组和前缀都按十进制解释。
         address = address.gsub(/\b0+(?=[0-9])/, "")
       elsif !address.is_a?(Integer)
-        raise ArgumentError, "IPv4 input must be a string or integer"
+        raise ArgumentError, "IPv4 input must be an ASCII string or integer"
       end
       super(address, Socket::AF_INET)
     end
@@ -79,7 +78,7 @@ module Inet
 
       # 把前缀长度或掩码转换为规范前缀长度。
       def prefix_length(mask)
-        return new("0.0.0.0/#{mask}").prefix if mask.is_a?(String)
+        return new("0.0.0.0/#{mask}").prefix if ascii_string?(mask)
 
         bounded_integer(mask, max: 32, label: "Prefix length")
       end
@@ -201,8 +200,8 @@ module Inet
       private
 
       def port_range(text)
-        match = /\A\s*([0-9]+)(?:(?:\s*-\s*|\s+)([0-9]+))?\s*\z/.match(text)
-        raise ArgumentError, "Invalid port expression: #{text}" unless match
+        match = text.ascii_only? && /\A\s*([0-9]+)(?:(?:\s*-\s*|\s+)([0-9]+))?\s*\z/.match(text)
+        raise ArgumentError, "Invalid port expression: #{text.inspect}" unless match
 
         first, last = match.captures.compact.map { |endpoint| Integer(endpoint, 10) }.minmax
         first..last
@@ -210,15 +209,17 @@ module Inet
 
       # 校验并转换整数输入，同时限制其数值范围。
       def bounded_integer(value, max:, label:)
-        value = Integer(value, 10) if value.is_a?(String) && /\A[0-9]+\z/.match?(value)
+        value = Integer(value, 10) if ascii_string?(value) && /\A[0-9]+\z/.match?(value)
         return value if value.is_a?(Integer) && value.between?(0, max)
 
         raise ArgumentError, "#{label} must be an integer in 0..#{max}"
       end
 
+      def ascii_string?(value) = value.is_a?(String) && value.ascii_only?
+
       # 校验文本输入并保留原字符串，便于上层继续解析原始表达式。
       def require_string(value, label:)
-        raise ArgumentError, "#{label} must be a string" unless value.is_a?(String)
+        raise ArgumentError, "#{label} must be an ASCII string" unless ascii_string?(value)
 
         value
       end
