@@ -16,7 +16,7 @@ gem install inet
 也可以在 Gemfile 中添加：
 
 ```ruby
-gem "inet", "~> 0.3"
+gem "inet", "~> 0.4"
 ```
 
 ```ruby
