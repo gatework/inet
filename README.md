@@ -40,6 +40,7 @@ allowed.cardinality # => 5
 - `host` 返回主机文本，`to_i` / `from_i` 转换整数，`prefix_length` / `netmask` 转换掩码。`netmask_from_wildcard("0.0.0.255")` 返回 `"255.255.255.0"`，保留兼容别名 `wildcard_mask`。继承的 `ipv4_mapped` 产生 IPv6 地址，不能用 IPv4 的 `to_set` 转换。
 - `parse` 接受主机、CIDR、点分掩码或 `起点-终点`，返回 `Inet::Set`。IPv4 的范围端点自动排序；`between` 接受两个端点，`subnet` / `network` 接受地址及掩码。`cidrs` 接受合法 IPv4 整数集合并返回 `[地址, 前缀]` 数组；`format_range` 接受合法闭区间并返回单个 CIDR 或端点表达式。
 - `ports` 接受端口整数、区间、单个端口文本或以连字符/空格分隔的范围，限制为 `0..65535`。`protocol_number` 接受名称、符号或 `0..255` 的编号；`icmp?` 判断 ICMP/ICMPv6。`service("tcp/80-90")` 返回服务整数集合，高八位为协议号，低十六位为端口；省略端口使用零，`any` 或协议 `0` 表示整个 24 位服务空间。
+- 多位零协议（如 `00`、`000`）已弃用。迁移期内 `protocol_number("00")` 仍返回 `0`，`service("00/80")` 仍只返回 `80..80` 这一段。不要自动替换成 `0/80`，它会匹配全部服务。需要保留原编码时请直接构造整数集合，确实需要通配时再使用 `any` 或 `0`。下个不兼容版本将拒绝多位零协议。使用 `ruby -W:deprecated` 可查看弃用警告。
 - `Inet::IPv6.address` 返回标准库 `IPAddr`；`canonical` 规范化主机或 CIDR，`parse` 返回整数集合，`normalize` 输出规范文本。范围必须按从小到大排列且不带前缀；拒绝带区域标识 `%` 的地址。`from_i` 转换 128 位非负整数，`ranges` 把合法 IPv6 整数集合转换为地址文本端点对。
 - `Inet::Set.new(*ranges)` 接受非负整数区间，自动合并重叠及相邻区间；半开区间转换为闭区间，拒绝空或逆序区间。`each` 遍历区间，`size` 是区间段数，`cardinality` 是整数元素总数。空集合的 `min` / `max` 返回 `nil`。
 - 集合支持 `|`、`&`、`-`、`include?(整数)`、`member?(整数)`、`cover?(整数或集合)`、`subset?`、`overlap?`、`relation`。关系返回 `:equal`、`:contains`、`:within` 或 `:other`。集合和值数组冻结，`to_a` 返回数组副本。相等性、哈希和 Marshal 恢复保持值语义。

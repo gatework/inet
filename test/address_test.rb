@@ -102,6 +102,25 @@ class AddressTest < Minitest::Test
     assert_raises(ArgumentError) { Inet::IPAddr.service("0/") }
   end
 
+  def test_deprecated_zero_spellings_never_expand_a_service
+    previous = Warning[:deprecated]
+    Warning[:deprecated] = true
+    _, warnings = capture_io do
+      assert_equal 0, Inet::IPAddr.protocol_number("00")
+      assert_equal Inet::Set.new(80..80), Inet::IPAddr.service("00/80")
+      assert_equal Inet::Set.new(80..90), Inet::IPAddr.service("000/90-80")
+      assert_equal Inet::Set.new(0..0), Inet::IPAddr.service("000")
+    end
+    assert_equal 4, warnings.scan("deprecated").size
+    _, warnings = capture_io do
+      assert_equal Inet::IPAddr.service("any"), Inet::IPAddr.service("0/80")
+      assert_equal 6, Inet::IPAddr.protocol_number("006")
+    end
+    assert_empty warnings
+  ensure
+    Warning[:deprecated] = previous
+  end
+
   def test_protocol_service_encoding
     ip = Inet::IPAddr
     assert_equal 6, ip.protocol_number(:tcp)

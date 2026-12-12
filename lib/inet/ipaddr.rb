@@ -21,6 +21,8 @@ module Inet
     UDP = 17
     PROTOCOL_NUMBERS = { "tcp" => TCP, "udp" => UDP, "icmp" => ICMP, "icmpv6" => ICMPV6,
                          "ms-rpc-tcp" => TCP, "ms-rpc-udp" => UDP }.freeze
+    LEGACY_ZERO = /\A00+\z/
+    private_constant :LEGACY_ZERO
 
     # 规范化 IPv4 输入，并拒绝 IPv6、非法前缀及非十进制设备写法。
     def initialize(address = "0.0.0.0", family = Socket::AF_INET)
@@ -73,9 +75,7 @@ module Inet
       end
 
       # 把 IPv4 整数转换为点分十进制文本。
-      def from_i(number)
-        new(bounded_integer(number, max: IPV4_MAX, label: "IPv4 integer")).to_s
-      end
+      def from_i(number) = new(bounded_integer(number, max: IPV4_MAX, label: "IPv4 integer")).to_s
 
       # 把前缀长度或掩码转换为规范前缀长度。
       def prefix_length(mask)
@@ -97,9 +97,7 @@ module Inet
       alias wildcard_mask netmask_from_wildcard
 
       # 根据地址和掩码计算覆盖的整数地址集合。
-      def subnet(address, mask = 32)
-        new(to_i(address)).mask(prefix_length(mask.nil? ? 32 : mask)).to_set
-      end
+      def subnet(address, mask = 32) = new(to_i(address)).mask(prefix_length(mask.nil? ? 32 : mask)).to_set
 
       # 返回子网的网络地址文本。
       def network(address, mask = 32) = from_i(subnet(address, mask).min)
@@ -161,28 +159,23 @@ module Inet
 
       # 解析单个端口或端口范围，并限制在 16 位端口空间内。
       def ports(expression)
-        if expression.is_a?(Range)
-          result = Set.new(expression)
-          raise ArgumentError, "Port must be in 0..#{PORT_MAX}" if result.max > PORT_MAX
+        expression = expression..expression if expression.is_a?(Integer)
+        expression = port_range(expression) if expression.is_a?(String)
+        result = Set.new(expression)
+        raise ArgumentError, "Port must be in 0..#{PORT_MAX}" if result.max > PORT_MAX
 
-          return result
-        end
-        text = expression.is_a?(Integer) ? expression.to_s : require_string(expression, label: "Port")
-        match = /\A\s*([0-9]+)(?:(?:\s*-\s*|\s+)([0-9]+))?\s*\z/.match(text)
-        raise ArgumentError, "Invalid port expression: #{text}" unless match
-
-        first, last = [match[1], match[2] || match[1]].map do |endpoint|
-          bounded_integer(endpoint, max: PORT_MAX, label: "Port")
-        end.minmax
-        Set.new(first..last)
+        result
       end
 
       # 把协议名称或编号转换成服务编码使用的协议编号。
       def protocol_number(protocol)
         protocol = protocol.to_s if protocol.is_a?(Integer) || protocol.is_a?(Symbol)
-        name = require_string(protocol, label: "Protocol").downcase
+        name = require_string(protocol, label: "Protocol").downcase(:ascii)
         return ANY_PROTOCOL if name == "any"
 
+        if LEGACY_ZERO.match?(name)
+          warn "Zero-padded protocol 0 is deprecated and will be rejected.", category: :deprecated, uplevel: 1
+        end
         PROTOCOL_NUMBERS.fetch(name) { bounded_integer(name, max: 255, label: "Protocol number") }
       end
 
@@ -195,14 +188,25 @@ module Inet
         protocol, port, *unexpected_parts = text.split("/", -1)
         raise ArgumentError, "Invalid service expression: #{text}" unless protocol && unexpected_parts.empty?
 
-        ranges = ports(port || 0)
-        return Set.new(0..SERVICE_MAX) if protocol.casecmp?(ANY_PROTOCOL.to_s) || protocol.casecmp?("any")
+        port_set = ports(port || 0)
+        number = protocol_number(protocol)
+        # 弃用期内多位零仍只覆盖原端口，不能将已有服务扩展到全部协议。
+        return port_set if LEGACY_ZERO.match?(protocol)
+        return Set.new(0..SERVICE_MAX) if number == ANY_PROTOCOL
 
-        base = protocol_number(protocol) << 16
-        Set.new(*ranges.map { |range| (base + range.begin)..(base + range.end) })
+        base = number << 16
+        Set.new((base + port_set.min)..(base + port_set.max))
       end
 
       private
+
+      def port_range(text)
+        match = /\A\s*([0-9]+)(?:(?:\s*-\s*|\s+)([0-9]+))?\s*\z/.match(text)
+        raise ArgumentError, "Invalid port expression: #{text}" unless match
+
+        first, last = match.captures.compact.map { |endpoint| Integer(endpoint, 10) }.minmax
+        first..last
+      end
 
       # 校验并转换整数输入，同时限制其数值范围。
       def bounded_integer(value, max:, label:)
