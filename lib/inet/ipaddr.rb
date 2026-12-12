@@ -7,6 +7,10 @@ module Inet
   # 在标准 IPAddr 能力上补充防火墙所需的 IPv4 和服务范围运算。
   class IPAddr < ::IPAddr
     IPV4_MAX = ::IPAddr::IN4MASK
+    DOTTED_DECIMAL = /[0-9]+(?:\.[0-9]+){3}/
+    IPV4_EXPRESSION = %r{\A#{DOTTED_DECIMAL}(?:/(?:[0-9]+|#{DOTTED_DECIMAL}))?\z}
+    private_constant :DOTTED_DECIMAL, :IPV4_EXPRESSION
+
     PORT_MAX = (1 << 16) - 1
     SERVICE_MAX = (1 << 24) - 1
     # 服务编码中反复使用的协议号集中命名，避免上层散落裸数字。
@@ -20,15 +24,11 @@ module Inet
 
     # 规范化 IPv4 输入，并拒绝 IPv6、非法前缀及非十进制设备写法。
     def initialize(address = "0.0.0.0", family = Socket::AF_INET)
-      unless [Socket::AF_INET, Socket::AF_UNSPEC].include?(family)
-        raise ArgumentError, "Firewall IP helpers require IPv4"
-      end
+      raise ArgumentError, "Expected IPv4" unless [Socket::AF_INET, Socket::AF_UNSPEC].include?(family)
 
       if address.is_a?(String)
         address = address.sub(%r{\Aany(?=/|\z)}i, "0.0.0.0")
-        unless %r{\A[0-9]+(?:\.[0-9]+){3}(?:/(?:[0-9]+|[0-9]+(?:\.[0-9]+){3}))?\z}.match?(address)
-          raise ArgumentError, "Invalid IPv4 expression: #{address.inspect}"
-        end
+        raise ArgumentError, "Invalid IPv4 expression: #{address.inspect}" unless IPV4_EXPRESSION.match?(address)
 
         # 设备格式把带前导零的八位组和前缀都按十进制解释。
         address = address.gsub(/\b0+(?=[0-9])/, "")
@@ -49,8 +49,10 @@ module Inet
     class << self
       # 接口地址保留主机位；不能直接用 IPAddr.new("host/prefix").to_s。
       def host_cidr(expression, mask = nil)
-        host, prefix = string(expression, label: "Interface address").split("/", 2)
-        "#{from_i(to_i(host))}/#{prefix_length(mask || prefix || 32)}"
+        host, prefix = require_string(expression, label: "Interface address").split("/", 2)
+        length = prefix.nil? ? 32 : prefix_length(prefix)
+        length = prefix_length(mask) unless mask.nil?
+        "#{new(host)}/#{length}"
       end
 
       # 路由目的统一归一化为网络地址和前缀。
@@ -64,36 +66,35 @@ module Inet
 
       # 把不带前缀的 IPv4 文本转换为整数。
       def to_i(address)
-        unless address.is_a?(String) && !address.include?("/")
-          raise ArgumentError, "Invalid IPv4 address: #{address.inspect}"
-        end
+        require_string(address, label: "IPv4 address")
+        raise ArgumentError, "Invalid IPv4 address: #{address.inspect}" if address.include?("/")
 
         new(address).to_i
       end
 
       # 把 IPv4 整数转换为点分十进制文本。
       def from_i(number)
-        value = integer(number, max: IPV4_MAX, label: "IPv4 integer")
-        new(value).to_s
+        new(bounded_integer(number, max: IPV4_MAX, label: "IPv4 integer")).to_s
       end
 
       # 把前缀长度或掩码转换为规范前缀长度。
       def prefix_length(mask)
-        mask = integer(mask, max: 32, label: "Prefix length") unless mask.is_a?(String)
-        new("0.0.0.0/#{mask}").prefix
+        return new("0.0.0.0/#{mask}").prefix if mask.is_a?(String)
+
+        bounded_integer(mask, max: 32, label: "Prefix length")
       end
 
       # 根据前缀长度生成点分十进制网络掩码。
       def netmask(mask) = new(IPV4_MAX).mask(prefix_length(mask)).to_s
 
       # 把通配符掩码转换为网络掩码。
-      def wildcard_mask(wildcard)
-        unless wildcard.is_a?(String) && /\A[0-9]+(?:\.[0-9]+){3}\z/.match?(wildcard)
-          raise ArgumentError, "Invalid IPv4 wildcard"
-        end
+      def netmask_from_wildcard(wildcard)
+        require_string(wildcard, label: "IPv4 wildcard")
+        raise ArgumentError, "Invalid IPv4 wildcard" unless /\A#{DOTTED_DECIMAL}\z/.match?(wildcard)
 
         (~new(wildcard)).to_s
       end
+      alias wildcard_mask netmask_from_wildcard
 
       # 根据地址和掩码计算覆盖的整数地址集合。
       def subnet(address, mask = 32)
@@ -105,7 +106,7 @@ module Inet
 
       # 解析主机、CIDR 或网络掩码表达式，也支持两个 IPv4 端点。
       def parse(expression)
-        text = string(expression, label: "IPv4 expression")
+        text = require_string(expression, label: "IPv4 expression")
         parts = text.split("-", -1)
         return between(*parts) if parts.size == 2
         raise ArgumentError, "Invalid IPv4 expression: #{text}" unless parts.size == 1
@@ -121,6 +122,10 @@ module Inet
 
       # 将地址范围精确拆成 CIDR，供持久化与命令生成共用。
       def cidrs(set)
+        unless set.is_a?(Set) && (set.empty? || set.max <= IPV4_MAX)
+          raise ArgumentError, "Expected an Inet::Set of IPv4 integers"
+        end
+
         set.flat_map do |range|
           cursor = range.begin
           last = range.end
@@ -141,11 +146,11 @@ module Inet
           raise ArgumentError, "IPv4 notation requires a closed integer range"
         end
 
-        integer(range.begin, max: IPV4_MAX, label: "IPv4 lower bound")
-        integer(range.end, max: IPV4_MAX, label: "IPv4 upper bound")
+        bounded_integer(range.begin, max: IPV4_MAX, label: "IPv4 lower bound")
+        bounded_integer(range.end, max: IPV4_MAX, label: "IPv4 upper bound")
         raise ArgumentError, "IPv4 range is reversed" if range.begin > range.end
 
-        size = range.end - range.begin + 1
+        size = range.size
         first = from_i(range.begin)
         if size.nobits?(size - 1) && (range.begin % size).zero?
           "#{first}/#{32 - (size.bit_length - 1)}"
@@ -162,12 +167,12 @@ module Inet
 
           return result
         end
-        text = expression.is_a?(Integer) ? expression.to_s : string(expression, label: "Port")
+        text = expression.is_a?(Integer) ? expression.to_s : require_string(expression, label: "Port")
         match = /\A\s*([0-9]+)(?:(?:\s*-\s*|\s+)([0-9]+))?\s*\z/.match(text)
         raise ArgumentError, "Invalid port expression: #{text}" unless match
 
         first, last = [match[1], match[2] || match[1]].map do |endpoint|
-          integer(endpoint, max: PORT_MAX, label: "Port")
+          bounded_integer(endpoint, max: PORT_MAX, label: "Port")
         end.minmax
         Set.new(first..last)
       end
@@ -175,10 +180,10 @@ module Inet
       # 把协议名称或编号转换成服务编码使用的协议编号。
       def protocol_number(protocol)
         protocol = protocol.to_s if protocol.is_a?(Integer) || protocol.is_a?(Symbol)
-        name = string(protocol, label: "Protocol").downcase
+        name = require_string(protocol, label: "Protocol").downcase
         return ANY_PROTOCOL if name == "any"
 
-        PROTOCOL_NUMBERS.fetch(name) { integer(name, max: 255, label: "Protocol number") }
+        PROTOCOL_NUMBERS.fetch(name) { bounded_integer(name, max: 255, label: "Protocol number") }
       end
 
       # 两种 ICMP 都以消息类型和代码匹配，不把类型限制当作普通目的端口。
@@ -186,7 +191,7 @@ module Inet
 
       # 服务编码的高八位保存协议，低十六位保存目标端口；省略端口时使用零。
       def service(expression)
-        text = string(expression, label: "Service expression")
+        text = require_string(expression, label: "Service expression")
         protocol, port, *unexpected_parts = text.split("/", -1)
         raise ArgumentError, "Invalid service expression: #{text}" unless protocol && unexpected_parts.empty?
 
@@ -200,19 +205,15 @@ module Inet
       private
 
       # 校验并转换整数输入，同时限制其数值范围。
-      def integer(value, max:, label:)
-        unless value.is_a?(Integer) || (value.is_a?(String) && /\A[0-9]+\z/.match?(value))
-          raise ArgumentError, "#{label} must be an integer in 0..#{max}"
-        end
+      def bounded_integer(value, max:, label:)
+        value = Integer(value, 10) if value.is_a?(String) && /\A[0-9]+\z/.match?(value)
+        return value if value.is_a?(Integer) && value.between?(0, max)
 
-        number = value.is_a?(Integer) ? value : Integer(value, 10)
-        raise ArgumentError, "#{label} must be in 0..#{max}" unless number.between?(0, max)
-
-        number
+        raise ArgumentError, "#{label} must be an integer in 0..#{max}"
       end
 
       # 校验文本输入并保留原字符串，便于上层继续解析原始表达式。
-      def string(value, label:)
+      def require_string(value, label:)
         raise ArgumentError, "#{label} must be a string" unless value.is_a?(String)
 
         value

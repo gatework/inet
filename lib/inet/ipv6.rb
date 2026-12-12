@@ -24,26 +24,16 @@ module Inet
     end
 
     def parse(value)
-      validate_text!(value)
-      if value.include?("-")
-        parts = value.split("-", -1)
-        unless parts.size == 2 && parts.none? { |part| part.include?("/") }
-          raise ArgumentError, "IPv6 range needs two hosts"
-        end
+      return parse_range(value) if range_expression?(value)
 
-        first, last = parts.map { |part| address(part).to_i }
-        Set.new(first..last)
-      else
-        ip = address(value)
-        Set.new(ip.to_range.begin.to_i..ip.to_range.end.to_i)
-      end
+      range = address(value).to_range
+      Set.new(range.begin.to_i..range.end.to_i)
     end
 
     def normalize(value)
-      validate_text!(value)
-      return canonical(value) unless value.include?("-")
+      return canonical(value) unless range_expression?(value)
 
-      range = parse(value).ranges.first
+      range = parse_range(value).ranges.first
       "#{from_i(range.begin)}-#{from_i(range.end)}"
     end
 
@@ -55,13 +45,29 @@ module Inet
       ::IPAddr.new(value, Socket::AF_INET6).to_s
     end
 
-    def ranges(set) = set.map { |range| [from_i(range.begin), from_i(range.end)] }
+    def ranges(set)
+      unless set.is_a?(Set) && (set.empty? || set.max <= ::IPAddr::IN6MASK)
+        raise ArgumentError, "Expected an Inet::Set of IPv6 integers"
+      end
+
+      set.map { |range| [from_i(range.begin), from_i(range.end)] }
+    end
+
+    def range_expression?(value) = value.is_a?(String) && value.include?("-")
+
+    def parse_range(value)
+      parts = value.split("-", -1)
+      raise ArgumentError, "IPv6 range needs two hosts" if parts.size != 2 || value.include?("/")
+
+      first, last = parts.map { |part| address(part).to_i }
+      Set.new(first..last)
+    end
 
     def validate_text!(value)
       return if value.is_a?(String) && value == value.strip && !value.include?("%")
 
       raise ArgumentError, "Invalid IPv6 address"
     end
-    private_class_method :validate_text!
+    private_class_method :validate_text!, :range_expression?, :parse_range
   end
 end

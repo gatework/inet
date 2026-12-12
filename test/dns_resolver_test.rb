@@ -152,4 +152,17 @@ class DnsResolverTest < Minitest::Test
     assert_equal "resolved", resolver.resolve("EXAMPLE.test.").fetch("status")
     assert_equal ["example.test"], calls
   end
+
+  def test_unicode_input_does_not_reuse_an_ascii_answer_or_trigger_a_lookup
+    calls = []
+    transport = lambda do |name, _servers|
+      calls << name
+      [["192.0.2.1"], 60]
+    end
+    resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], transport: transport)
+    assert_equal "resolved", resolver.resolve("K.test").fetch("status")
+    assert_equal "unsupported", resolver.resolve("K.test").fetch("status")
+    assert_equal "unsupported", resolver.resolve("K.other").fetch("status")
+    assert_equal ["k.test"], calls
+  end
 end

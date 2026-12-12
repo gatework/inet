@@ -24,4 +24,13 @@ class DomainNameTest < Minitest::Test
     end
     refute Inet::DomainName.wildcard?("www.*.example.test")
   end
+
+  def test_unicode_case_mapping_cannot_turn_a_non_ascii_label_into_a_dns_name
+    assert_equal "K.test", Inet::DomainName.normalize("K.TEST.")
+    refute Inet::DomainName.exact?("K.test")
+    refute Inet::DomainName.wildcard?("*.K.test")
+    refute Inet::DomainName.matches?("K.test", "k.test")
+    refute Inet::DomainName.matches?("*.k.test", "a.K.test")
+    assert Inet::DomainName.matches?("*.K.test", "A.k.TEST.")
+  end
 end

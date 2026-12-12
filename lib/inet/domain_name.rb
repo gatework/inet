@@ -6,27 +6,31 @@ module Inet
     module_function
 
     def normalize(value)
-      name = value.to_s.downcase
+      name = value.to_s.downcase(:ascii)
       # 一个尾点表示根域；多个尾点是空标签，跨层重复归一化也不能把它变成合法名称。
       name.end_with?("..") ? name : name.delete_suffix(".")
     end
 
-    def exact?(value)
-      name = normalize(value)
-      name.bytesize <= 253 && name.include?(".") &&
+    def exact?(value) = valid_name?(normalize(value))
+
+    def wildcard?(value) = valid_wildcard?(normalize(value))
+
+    def matches?(expression, domain)
+      pattern = normalize(expression)
+      name = normalize(domain)
+      return false unless valid_name?(name)
+
+      pattern == name || (valid_wildcard?(pattern) && name.end_with?(pattern.delete_prefix("*")))
+    end
+
+    def valid_name?(name)
+      name.ascii_only? && name.bytesize <= 253 && name.include?(".") &&
         name.split(".", -1).all? { |label| /\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/.match?(label) }
     end
 
-    def wildcard?(value)
-      name = normalize(value)
-      name.start_with?("*.") && exact?(name.delete_prefix("*."))
+    def valid_wildcard?(name)
+      name.start_with?("*.") && valid_name?(name.delete_prefix("*."))
     end
-
-    def matches?(expression, domain)
-      pattern, name = [expression, domain].map { |value| normalize(value) }
-      return false unless exact?(name)
-
-      wildcard?(pattern) ? name.end_with?(pattern.delete_prefix("*")) : exact?(pattern) && pattern == name
-    end
+    private_class_method :valid_name?, :valid_wildcard?
   end
 end

@@ -15,7 +15,11 @@ class AddressTest < Minitest::Test
     assert_equal "192.168.1.0/24", ip.network_cidr("192.168.1.9", "255.255.255.0")
     assert_equal "192.168.1.9", ip.host("192.168.1.9/24")
     assert_equal "255.255.255.0", ip.netmask(24)
+    assert_equal "255.255.255.0", ip.netmask_from_wildcard("0.0.0.255")
     assert_equal "255.255.255.0", ip.wildcard_mask("0.0.0.255")
+    ["any", "0.0.0.0/24", "0.0.0.256", nil].each do |mask|
+      assert_raises(ArgumentError) { ip.netmask_from_wildcard(mask) }
+    end
     assert_equal "192.168.1.0", ip.network("192.168.1.9", 24)
     assert_equal 24, ip.prefix_length("255.255.255.0")
     assert_equal "255.255.255.255", ip.from_i(ip.to_i("255.255.255.255"))
@@ -54,6 +58,32 @@ class AddressTest < Minitest::Test
     assert_kind_of IPAddr, mapped
     assert_predicate mapped, :ipv6?
     assert_raises(ArgumentError) { mapped.to_set }
+  end
+
+  def test_address_conversions_reject_wrong_collections_and_out_of_range_endpoints
+    [nil, [0...3], 0..3, [2]].each do |invalid|
+      assert_raises(ArgumentError) { Inet::IPAddr.cidrs(invalid) }
+      assert_raises(ArgumentError) { Inet::IPv6.ranges(invalid) }
+    end
+    invalid_sets = [
+      Inet::Set.new(0...(2**33)),
+      Inet::Set.new(0..1, 10..(2**32)),
+      Inet::IPv6.parse("::/0")
+    ]
+    invalid_sets.each { |set| assert_raises(ArgumentError) { Inet::IPAddr.cidrs(set) } }
+    assert_raises(ArgumentError) { Inet::IPv6.ranges(Inet::Set.new(0..(2**128))) }
+  end
+
+  def test_explicit_mask_overrides_only_a_valid_embedded_prefix
+    ip = Inet::IPAddr
+    assert_equal "192.0.2.9/24", ip.host_cidr("192.0.2.9/16", 24)
+    assert_equal "192.0.2.0/24", ip.network_cidr("192.0.2.9/16", "255.255.255.0")
+    assert_equal "192.0.2.9/32", ip.host_cidr("192.0.2.9", nil)
+    assert_equal "192.0.2.9/0", ip.host_cidr("192.0.2.9/24", 0)
+    assert_raises(ArgumentError) { ip.host_cidr("192.0.2.9/24", false) }
+    ["nope", "33", "16/24", "255.0.255.0", ""].each do |prefix|
+      assert_raises(ArgumentError) { ip.network_cidr("192.0.2.9/#{prefix}", 24) }
+    end
   end
 
   def test_port_ranges

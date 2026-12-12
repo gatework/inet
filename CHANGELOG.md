@@ -1,5 +1,10 @@
 # 更新记录
 
+## 未发布
+
+1. **地址与掩码**  校验集合类型及整个地址范围，避免生成负前缀。显式掩码不能覆盖非法前缀，`false` 不再等同于省略掩码。新增 `netmask_from_wildcard`，保留 `wildcard_mask` 别名。
+2. **域名**  仅对 ASCII 字母转换大小写，非 ASCII 标签不会被匹配或用于查询等价的 ASCII 名称。
+
 ## 0.3.0
 
 1. **域名与 DNS**：从 algosec-rb 迁入 `Inet::DomainName` 和 `Inet::DnsResolver`，提供完整域名校验、左侧通配匹配、A/CNAME 解析与 TTL 缓存。
