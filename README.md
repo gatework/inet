@@ -42,7 +42,8 @@ allowed.cardinality # => 5
 - `ports` 接受端口整数、区间、单个端口文本或以连字符/空格分隔的范围，限制为 `0..65535`。`protocol_number` 接受名称、符号或 `0..255` 的编号；`icmp?` 判断 ICMP/ICMPv6。`service("tcp/80-90")` 返回服务整数集合，高八位为协议号，低十六位为端口；省略端口使用零，`any` 或协议 `0` 表示整个 24 位服务空间。
 - `Inet::IPv6.address` 返回标准库 `IPAddr`；`canonical` 规范化主机或 CIDR，`parse` 返回整数集合，`normalize` 输出规范文本。范围必须按从小到大排列且不带前缀；拒绝带区域标识 `%` 的地址。`from_i` 转换 128 位非负整数，`ranges` 把合法 IPv6 整数集合转换为地址文本端点对。
 - `Inet::Set.new(*ranges)` 接受非负整数区间，自动合并重叠及相邻区间；半开区间转换为闭区间，拒绝空或逆序区间。`each` 遍历区间，`size` 是区间段数，`cardinality` 是整数元素总数。空集合的 `min` / `max` 返回 `nil`。
-- 集合支持 `|`、`&`、`-`、`include?(整数)`、`cover?(整数或集合)`、`subset?`、`overlap?`、`relation`。关系返回 `:equal`、`:contains`、`:within` 或 `:other`。集合和值数组冻结，`to_a` 返回数组副本；相等性、哈希和 Marshal 恢复保持值语义。
+- 集合支持 `|`、`&`、`-`、`include?(整数)`、`member?(整数)`、`cover?(整数或集合)`、`subset?`、`overlap?`、`relation`。关系返回 `:equal`、`:contains`、`:within` 或 `:other`。集合和值数组冻结，`to_a` 返回数组副本。相等性、哈希和 Marshal 恢复保持值语义。
+- `each.size` 返回区间段数。无块 `minmax` 返回整数端点对，空集合返回 `[nil, nil]`，传入比较块时仍比较区间。`member?` 对整数与 `include?` 等价，旧的非整数用法在迁移期保留并发出 Ruby 弃用警告。要判断某个区间是否恰好是规范化后的一段，请使用 `set.ranges.include?(range)`。
 
 `IPAddr.cidrs` 和 `IPv6.ranges` 只接受对应地址范围内的 `Inet::Set`，空集合返回 `[]`。非法地址、超范围值和不支持的类型抛出 `ArgumentError`（包括标准库 `IPAddr` 的对应子类）。集合自身不区分 IPv4、IPv6、端口或服务，调用方须保持同一数值空间，避免跨类型混算。
 可分别 `require "inet/ipaddr"`、`require "inet/ipv6"` 或 `require "inet/set"`。

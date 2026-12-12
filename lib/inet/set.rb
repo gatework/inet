@@ -25,7 +25,7 @@ module Inet
 
     # 遍历规范化后的区间；没有代码块时返回枚举器。
     def each(&block)
-      return enum_for(__method__) unless block
+      return enum_for(__method__) { size } unless block
 
       ranges.each(&block)
       self
@@ -43,8 +43,15 @@ module Inet
     # 返回最大端点；空集合返回 nil。
     def max = ranges.last&.end
 
+    # 有比较块时仍按 Enumerable 约定比较区间。
+    def minmax
+      return super if block_given?
+
+      [min, max]
+    end
+
     # 计算所有闭区间包含的元素总数。
-    def cardinality = sum { |range| range.end - range.begin + 1 }
+    def cardinality = sum(&:size)
 
     # 仅按规范化后的区间比较集合内容。
     def ==(other) = other.is_a?(Set) && ranges == other.ranges
@@ -69,13 +76,13 @@ module Inet
       result = []
       left = right = 0
       while left < size && right < other.size
-        a = ranges[left]
-        b = other.ranges[right]
-        first = [a.begin, b.begin].max
-        last = [a.end, b.end].min
+        left_range = ranges[left]
+        right_range = other.ranges[right]
+        first = [left_range.begin, right_range.begin].max
+        last = [left_range.end, right_range.end].min
         result << (first..last) if first <= last
-        left += 1 if a.end <= b.end
-        right += 1 if b.end <= a.end
+        left += 1 if left_range.end <= right_range.end
+        right += 1 if right_range.end <= left_range.end
       end
       self.class.new(*result)
     end
@@ -89,8 +96,7 @@ module Inet
       result = []
       right = 0
       each do |range|
-        cursor = range.begin
-        right += 1 while right < other.size && other.ranges[right].end < cursor
+        right += 1 while right < other.size && other.ranges[right].end < range.begin
         result.concat(subtract_interval(range, other.ranges, right))
       end
       self.class.new(*result)
@@ -104,6 +110,15 @@ module Inet
       candidate ? candidate.begin <= number : false
     end
 
+    # 旧版继承的 Enumerable#member? 按区间比较，迁移期保留非整数参数的旧行为。
+    def member?(value)
+      return include?(value) if value.is_a?(Integer)
+
+      warn "Inet::Set#member? with non-integers is deprecated. Use ranges.include? for intervals.",
+           category: :deprecated, uplevel: 1
+      super
+    end
+
     # 判断集合是否被当前集合覆盖；空集合始终被覆盖。
     def cover?(other)
       return include?(other) if other.is_a?(Integer)
@@ -114,7 +129,7 @@ module Inet
       index = 0
       other.each do |range|
         index += 1 while index < size && ranges[index].end < range.begin
-        return false if index == size || ranges[index].begin > range.begin || ranges[index].end < range.end
+        return false unless ranges[index]&.cover?(range)
       end
       true
     end
@@ -130,11 +145,15 @@ module Inet
       validate_operand!(other)
       left = right = 0
       while left < size && right < other.size
-        a = ranges[left]
-        b = other.ranges[right]
-        return true if a.overlap?(b)
+        left_range = ranges[left]
+        right_range = other.ranges[right]
+        return true if left_range.overlap?(right_range)
 
-        a.end < b.end ? left += 1 : right += 1
+        if left_range.end < right_range.end
+          left += 1
+        else
+          right += 1
+        end
       end
       false
     end
@@ -156,9 +175,7 @@ module Inet
     def marshal_dump = ranges
 
     # 从持久化区间恢复集合的不变量和冻结状态。
-    def marshal_load(ranges)
-      initialize(*ranges)
-    end
+    def marshal_load(ranges) = initialize(*ranges)
 
     private
 
@@ -176,16 +193,16 @@ module Inet
     end
 
     # 对单个区间做差，调用方复用已找到的右侧起点。
-    def subtract_interval(range, removed_ranges, scan)
+    def subtract_interval(range, removed_ranges, index)
       result = []
       cursor = range.begin
-      while scan < removed_ranges.size && removed_ranges[scan].begin <= range.end
-        removed = removed_ranges[scan]
+      while index < removed_ranges.size && removed_ranges[index].begin <= range.end
+        removed = removed_ranges[index]
         result << (cursor..(removed.begin - 1)) if removed.begin > cursor
         cursor = [cursor, removed.end + 1].max
         break if cursor > range.end
 
-        scan += 1
+        index += 1
       end
       result << (cursor..range.end) if cursor <= range.end
       result

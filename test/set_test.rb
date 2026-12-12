@@ -47,6 +47,29 @@ class SetTest < Minitest::Test
     assert_equal([9..9, 1..5], set.minmax { |left, right| left.size <=> right.size })
   end
 
+  def test_integer_membership_extrema_and_sized_enumerators
+    cases = { Inet::Set.new => [nil, nil], Inet::Set.new(1..5) => [1, 5], Inet::Set.new(1..3, 7..8) => [1, 8] }
+    cases.each do |set, endpoints|
+      assert_equal endpoints, set.minmax
+      assert_equal set.size, set.each.size
+      assert_equal set.ranges, set.each.to_a
+      (-1..9).each { |number| assert_equal set.include?(number), set.member?(number) }
+    end
+  end
+
+  def test_interval_membership_is_deprecated_but_keeps_exact_range_semantics
+    previous = Warning[:deprecated]
+    Warning[:deprecated] = true
+    set = Inet::Set.new(1..3, 7..8)
+    _, warnings = capture_io do
+      assert set.member?(1..3)
+      refute set.member?(1..2)
+    end
+    assert_match(/deprecated.*ranges\.include\?/, warnings)
+  ensure
+    Warning[:deprecated] = previous
+  end
+
   def test_relations_and_operand_validation
     outer = Inet::Set.new(1..10)
     inner = Inet::Set.new(2..3, 7..8)
