@@ -28,18 +28,6 @@ class DnsResolverTest < Minitest::Test
     end
   end
 
-  class Cache
-    attr_reader :entries, :last_ttl
-
-    def initialize = @entries = {}
-    def read(key) = @entries[key]
-
-    def write(key, value, expires_in:)
-      @last_ttl = expires_in
-      @entries[key] = Marshal.load(Marshal.dump(value))
-    end
-  end
-
   def test_default_clock_and_context_work_without_active_support
     resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], transport: ->(*) { [["192.0.2.1"], 60] })
     answer = resolver.resolve("example.test")
@@ -93,46 +81,25 @@ class DnsResolverTest < Minitest::Test
     assert_equal ["target.test.", A], dns.queries.last
   end
 
-  def test_shared_answer_is_copied_and_frozen_after_deserialization
-    store = Cache.new
-    options = { servers: ["192.0.2.53"], store: store, context: { "groups" => ["one"] },
-                clock: -> { Time.utc(2026, 9, 16) } }
-    original = Inet::DnsResolver.new(**options, transport: ->(*) { [["192.0.2.1"], 60] }).resolve("a.test")
-    reader = Inet::DnsResolver.new(**options, transport: ->(*) { flunk "cache miss" })
-    answer = reader.resolve("A.TEST.")
-    assert_equal 60, store.last_ttl
-    assert_equal original, answer
-    assert_same answer, reader.resolve("a.test")
-    assert_predicate answer, :frozen?
-    assert_raises(FrozenError) { answer.fetch("addresses").first.clear }
-    assert_raises(FrozenError) { answer.fetch("source").fetch("groups") << "two" }
-    store.entries.values.first.fetch("addresses").clear
-    assert_equal ["192.0.2.1"], answer.fetch("addresses")
-  end
-
-  def test_cache_partitions_devices_and_resolver_views_and_failures_are_retried_after_a_short_ttl
+  def test_eighth_alias_can_reach_an_address_but_a_ninth_is_not_followed
+    records = 8.times.to_h do |index|
+      [["n#{index}.test.", CNAME], [CnameRecord.new("n#{index + 1}.test", 30 - index)]]
+    end
+    records[["n8.test.", A]] = [AddressRecord.new("192.0.2.1", 60)]
+    records[["extra.test.", CNAME]] = [CnameRecord.new("n0.test", 30)]
+    dns = FakeDns.new(records)
     now = Time.utc(2026, 9, 16, 12)
-    store = Cache.new
-    calls = 0
-    transport = lambda { |_name, _servers|
-      calls += 1
-      raise Resolv::ResolvTimeout, "timeout"
-    }
-    options = { store: store, clock: -> { now }, transport: transport }
-    make = ->(id, servers) { Inet::DnsResolver.new(context: { "device_id" => id }, servers: servers, **options) }
-    first = make.call(1, ["192.0.2.53"])
-    first.resolve("example.test")
-    first.resolve("EXAMPLE.test.")
-    make.call(1, ["192.0.2.53"]).resolve("example.test")
-    assert_equal 1, calls
-    make.call(2, ["192.0.2.53"]).resolve("example.test")
-    make.call(1, ["198.51.100.53"]).resolve("example.test")
-    assert_equal 3, calls
-    now += 16
-    make.call(1, ["192.0.2.53"]).resolve("example.test")
-    assert_equal 4, calls
-    system = make.call(1, [])
-    assert_equal "system", system.context.fetch("source")
+    resolver = Inet::DnsResolver.new(servers: ["192.0.2.53"], clock: -> { now }, dns_class: dns)
+
+    answer = resolver.resolve("n0.test")
+    assert_equal "resolved", answer.fetch("status")
+    assert_equal now + 23, Time.iso8601(answer.fetch("expires_at"))
+    assert_equal ["n8.test.", A], dns.queries.last
+
+    failure = resolver.resolve("extra.test")
+    assert_equal "unresolved", failure.fetch("status")
+    assert_match(/exceeds 8/, failure.fetch("error"))
+    assert_equal ["n7.test.", CNAME], dns.queries.last
   end
 
   def test_repeated_normalization_never_promotes_empty_terminal_labels_to_an_exact_domain

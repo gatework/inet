@@ -66,16 +66,17 @@ answer.fetch("addresses") # => IPv4 地址数组
 通配仅支持 `*.example.test`，匹配一层或多层子域，不匹配根名称 `example.test`。
 `require "inet/domain_name"` 和 `require "inet/dns_resolver"` 也可独立加载。
 
-解析器只查询 A 记录，跟随最多 8 个 CNAME，使用整条链中最短的 TTL；每次等待为 1 秒。
+解析器跟随最多 8 个 CNAME 并查询终点的 A 记录，使用整条链中最短的 TTL，每次等待为 1 秒。
 `servers:` 最多指定三个 DNS 服务器，省略时使用系统 DNS。`context:` 为字符串键的 JSON 对象，
 由解析器复制并冻结，供调用方隔离租户或设备缓存。返回的 `source` 保留上下文，追加
 `source`（系统 DNS 为 `system`，显式 DNS 为 `device`）和 `servers`，这两个键由解析器管理。
 
 返回值及嵌套内容不可变，包含 `status`、`addresses`、`resolved_at`、`expires_at`、`source`、`error`。
 失败或没有 A 记录返回 `unresolved`，不支持的域名返回 `unsupported`，都缓存 15 秒；不会把失败当成成功的空集合。
-可选 `store:` 接收实现 `read(key)` 与 `write(key, value, expires_in:)` 的缓存，实例内也按 TTL 复用结果。
-`clock:` 默认 `Time.now`；测试可注入 `transport:`（接收域名及显式服务器数组，返回 `[地址数组, TTL秒数]`）
-或 `dns_class:`。加载 gem 不发起 DNS 查询。
+可选 `store:` 接收实现 `read(key)` 与 `write(key, value, expires_in:)` 的缓存。本地记录失效后先读取共享缓存，未命中才查询。解析器在使用时定期清理过期记录，TTL 为零的结果不写入缓存。
+
+`clock:` 默认 `Time.now`。测试可注入 `dns_class:` 或 `transport:`。后者接收域名及显式服务器数组，返回 `[地址数组, TTL秒数]`。TTL 接受整数或十进制数字字符串，负整数按零处理。
+网络错误、超时和非法 A 记录返回 `unresolved`。传输参数错误、返回结构错误或 TTL 类型错误抛出 `ArgumentError`，不会被缓存。加载 gem 不发起 DNS 查询。
 
 ## 开发
 
