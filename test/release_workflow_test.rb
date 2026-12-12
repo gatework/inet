@@ -30,10 +30,17 @@ class ReleaseWorkflowTest < Minitest::Test
     def get(path)
       return Success.new(@download) if path == "/downloads/inet-#{Inet::VERSION}.gem"
       raise "Unexpected request: #{path}" unless path == "/api/v2/rubygems/inet/versions/#{Inet::VERSION}.json"
-      return Net::HTTPNotFound.new("1.1", "404", "Missing") unless @observations.shift == :published
 
-      Success.new(JSON.generate(name: "inet", version: Inet::VERSION, platform: "ruby", yanked: false,
-                                sha: Digest::SHA256.hexdigest(CONTENTS)))
+      case @observations.shift
+      when :published
+        Success.new(JSON.generate(name: "inet", version: Inet::VERSION, platform: "ruby", yanked: false,
+                                  sha: Digest::SHA256.hexdigest(CONTENTS)))
+      when :offline then raise SocketError, "offline"
+      when :empty then Success.new(nil)
+      when :invalid then Success.new("not JSON")
+      when :missing, nil then Net::HTTPNotFound.new("1.1", "404", "Missing")
+      else raise "Unknown registry response"
+      end
     end
   end
 
@@ -57,7 +64,7 @@ class ReleaseWorkflowTest < Minitest::Test
   end
 
   def test_uncertain_upload_is_read_back_and_never_replayed
-    run_workflow(:missing, :missing, :missing, :published)
+    run_workflow(:missing, :missing, :offline, :missing, :published)
     assert_equal "push", @decision
     assert_equal 1, @uploads.size
     assert_equal [RbConfig.ruby, "-S", "gem", "push", @artifact, "--host", Release::HOST], @uploads.first
@@ -70,11 +77,21 @@ class ReleaseWorkflowTest < Minitest::Test
   end
 
   def test_bad_download_is_a_checksum_conflict
-    error = assert_raises(Release::Error) do
-      run_workflow(:published, :published, :published, download: "other")
+    [nil, "other"].each do |bytes|
+      error = assert_raises(Release::Error) do
+        run_workflow(:published, :published, :published, download: bytes)
+      end
+      assert_match(/download.*SHA256/i, error.message)
+      assert_empty @uploads
     end
-    assert_match(/download.*SHA256/i, error.message)
-    assert_empty @uploads
+  end
+
+  def test_malformed_registry_responses_never_authorize_an_upload
+    %i[empty invalid].each do |response|
+      error = assert_raises(Release::Error) { run_workflow(:missing, response) }
+      assert_match(/invalid JSON/i, error.message)
+      assert_empty @uploads
+    end
   end
 
   def test_missing_or_invalid_decision_cannot_authorize_an_upload
@@ -95,23 +112,24 @@ class ReleaseWorkflowTest < Minitest::Test
         File.write("CHANGELOG.md", "## #{Inet::VERSION}\n- Test.")
         @artifact = File.expand_path("pkg/inet-#{Inet::VERSION}.gem")
         File.binwrite(@artifact, CONTENTS)
-        uploader = lambda do |*arguments|
-          @uploads << arguments
-          false
-        end
-        release = Release.new(@artifact, uploader: uploader)
-        with_actions(registry) do
-          capture_io do
-            release.run("prepare")
-            outputs = File.readlines(ENV.fetch("GITHUB_OUTPUT"), chomp: true).to_h { |line| line.split("=", 2) }
-            @decision = outputs.fetch("decision")
-            assert_equal File.basename(@artifact), outputs.fetch("artifact")
-            assert_equal "v#{Inet::VERSION}", outputs.fetch("tag")
-            release.stub(:sleep, nil) { release.run("publish", prepared: @decision) }
-          end
-        end
+        with_actions(registry) { capture_io { run_steps } }
       end
     end
+  end
+
+  # 两个步骤分别创建实例，只通过 Actions 输出传递准备阶段的结果。
+  def run_steps
+    uploader = lambda do |*arguments|
+      @uploads << arguments
+      false
+    end
+    Release.new(@artifact, uploader: uploader).run("prepare")
+    outputs = File.readlines(ENV.fetch("GITHUB_OUTPUT"), chomp: true).to_h { |line| line.split("=", 2) }
+    @decision = outputs.fetch("decision")
+    assert_equal File.basename(@artifact), outputs.fetch("artifact")
+    assert_equal "v#{Inet::VERSION}", outputs.fetch("tag")
+    publisher = Release.new(@artifact, uploader: uploader)
+    publisher.stub(:sleep, nil) { publisher.run("publish", prepared: @decision) }
   end
 
   def with_actions(registry, &)

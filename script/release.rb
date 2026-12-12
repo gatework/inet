@@ -92,8 +92,10 @@ class Release
   end
 
   def validate_context!
-    raise Error, "Release must run in gatework/inet Actions" unless ENV["GITHUB_ACTIONS"] == "true" &&
-                                                                    ENV["GITHUB_REPOSITORY"] == "gatework/inet"
+    unless ENV.values_at("GITHUB_ACTIONS", "GITHUB_REPOSITORY") == %w[true gatework/inet]
+      raise Error, "Release must run in gatework/inet Actions"
+    end
+
     raise Error, "Release version must be X.Y.Z" unless @spec.version.to_s.match?(/\A\d+\.\d+\.\d+\z/)
     unless git("rev-parse", "HEAD").strip == ENV["GITHUB_SHA"]
       raise Error, "Checkout differs from the triggering commit"
@@ -129,7 +131,7 @@ class Release
     return if response.is_a?(Net::HTTPNotFound)
     raise Error, "RubyGems lookup returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
 
-    metadata = JSON.parse(response.body)
+    metadata = JSON.parse(response.body.to_s)
     raise Error, "RubyGems returned invalid metadata" unless metadata.is_a?(Hash)
 
     metadata
@@ -167,7 +169,7 @@ class Release
   def verified_download?
     response = request("/downloads/#{@spec.file_name}")
     return false unless response.is_a?(Net::HTTPSuccess)
-    return true if Digest::SHA256.hexdigest(response.body) == @checksum
+    return true if Digest::SHA256.hexdigest(response.body.to_s) == @checksum
 
     raise Error, "Downloaded gem SHA256 differs from CI artifact #{@checksum}"
   end
