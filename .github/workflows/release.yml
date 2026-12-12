@@ -46,15 +46,16 @@ jobs:
           version=$(ruby -Ilib -rinet/version -e 'print Inet::VERSION')
           bundle exec ruby script/release.rb prepare "pkg/inet-${version}.gem"
       - name: Configure RubyGems Trusted Publishing
-        if: steps.release.outputs.release_needed == 'true'
+        if: steps.release.outputs.decision == 'push'
         uses: rubygems/configure-rubygems-credentials@dc5a8d8553e6ee01fc26761a49e99e733d17954a # v2.1.0
       - name: Publish exact CI artifact and verify RubyGems
-        if: steps.release.outputs.release_needed == 'true'
+        if: steps.release.outputs.decision == 'push' || steps.release.outputs.decision == 'published'
         env:
           ARTIFACT: ${{ steps.release.outputs.artifact }}
+          PREPARED_DECISION: ${{ steps.release.outputs.decision }}
         run: bundle exec ruby script/release.rb publish "pkg/$ARTIFACT"
       - name: Publish GitHub Release and verify assets
-        if: steps.release.outputs.release_needed == 'true'
+        if: steps.release.outputs.decision == 'push' || steps.release.outputs.decision == 'published'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.release.outputs.tag }}

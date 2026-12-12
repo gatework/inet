@@ -11,55 +11,85 @@ class Release
   HOST = "https://rubygems.org"
   class Error < StandardError; end
 
-  def initialize(artifact)
+  def initialize(artifact, uploader: Kernel.method(:system))
     @artifact = File.expand_path(artifact)
+    @uploader = uploader
     @spec = Gem::Specification.load(File.join(PackageVerification::ROOT, "inet.gemspec"))
     @checksum = Digest::SHA256.file(@artifact).hexdigest
   end
 
-  def run(command)
+  def run(command, prepared: nil)
     raise Error, "Expected prepare or publish" unless %w[prepare publish].include?(command)
+    if command == "publish" && !%w[push published].include?(prepared)
+      raise Error, "Missing or invalid preparation decision"
+    end
 
     PackageVerification.verify(@artifact)
     validate_context!
-    decision = self.class.decision(metadata, tag_commit: tag_commit, head: git("rev-parse", "HEAD").strip,
+    notes = self.class.release_notes(File.read("CHANGELOG.md"), version: @spec.version.to_s)
+    decision = self.class.decision(metadata, tag_commit: tag_commit, head: ENV.fetch("GITHUB_SHA"),
                                              ref_type: ENV.fetch("GITHUB_REF_TYPE"), version: @spec.version.to_s,
                                              checksum: @checksum)
-    if command == "prepare"
-      File.write("pkg/release-notes.md", release_notes)
-      File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |file|
-        file.puts "release_needed=#{decision != :skip}"
-        file.puts "tag=v#{@spec.version}"
-        file.puts "artifact=#{@spec.file_name}"
-      end
-      puts "Release decision: #{decision} (#{@spec.full_name}, SHA256 #{@checksum})"
-    elsif decision != :skip
-      publish(decision)
+    return prepare(decision, notes) if command == "prepare"
+
+    # 准备阶段已经确认上传时，后续的 404 不能重新授权上传。
+    if decision == :skip || (prepared == "published" && decision != :published)
+      raise Error, "Release state is unconfirmed after preparation. Check RubyGems SHA256 #{@checksum}."
     end
+
+    publish(decision)
   end
 
   def self.decision(metadata, tag_commit:, head:, ref_type:, version:, checksum:)
-    if metadata && (metadata.values_at("name", "version", "platform", "yanked") != ["inet", version, "ruby", false])
+    if metadata.nil?
+      raise Error, "Release tag exists but RubyGems version is unconfirmed" if tag_commit
+
+      return :push
+    end
+
+    unless metadata.values_at("name", "version", "platform", "yanked") == ["inet", version, "ruby", false]
       raise Error, "RubyGems returned a different or yanked version"
     end
 
     if tag_commit && tag_commit != head
-      return :skip if ref_type == "branch" && metadata
+      return :skip if ref_type == "branch"
 
       raise Error, "Release tag points to another commit"
     end
-    return :push unless metadata
-    raise Error, "Published version has different bytes; bump Inet::VERSION" unless metadata.fetch("sha") == checksum
+
+    digest = metadata.fetch("sha") { raise Error, "RubyGems metadata is missing SHA256" }
+    raise Error, "Published version has different bytes; bump Inet::VERSION" unless digest == checksum
 
     :published
   end
 
   def self.latest?(tags, version)
-    versions = tags.grep(/\Av\d+\.\d+\.\d+\z/).map { |tag| Gem::Version.new(tag.delete_prefix("v")) }
-    versions.all? { |published| Gem::Version.new(version) >= published }
+    candidate = Gem::Version.new(version)
+    tags.grep(/\Av\d+\.\d+\.\d+\z/).all? { |tag| candidate >= Gem::Version.new(tag.delete_prefix("v")) }
+  end
+
+  def self.release_notes(changelog, version:)
+    heading = /^## #{Regexp.escape(version)}(?:[ \t][^\n]*)?$/
+    _, title, rest = changelog.partition(heading)
+    raise Error, "CHANGELOG.md needs a section for #{version}" if title.empty?
+
+    notes = rest.partition(/^## /).first.strip
+    raise Error, "Release notes are empty" if notes.empty?
+
+    notes
   end
 
   private
+
+  def prepare(decision, notes)
+    File.write("pkg/release-notes.md", notes)
+    File.open(ENV.fetch("GITHUB_OUTPUT"), "a") do |file|
+      file.puts "decision=#{decision}"
+      file.puts "tag=v#{@spec.version}"
+      file.puts "artifact=#{@spec.file_name}"
+    end
+    puts "Release decision: #{decision} (#{@spec.full_name}, SHA256 #{@checksum})"
+  end
 
   def validate_context!
     raise Error, "Release must run in gatework/inet Actions" unless ENV["GITHUB_ACTIONS"] == "true" &&
@@ -73,18 +103,6 @@ class Release
     raise Error, "Release requires main" unless ENV.values_at("GITHUB_REF_TYPE", "GITHUB_REF_NAME") == %w[branch main]
 
     git("merge-base", "--is-ancestor", "HEAD", "origin/main")
-    release_notes
-  end
-
-  def release_notes
-    heading = /^## #{Regexp.escape(@spec.version.to_s)}(?:[ \t][^\n]*)?$/
-    changelog = File.read("CHANGELOG.md")
-    raise Error, "CHANGELOG.md needs a section for #{@spec.version}" unless changelog.match?(heading)
-
-    notes = changelog.split(heading, 2).last.split(/^## /, 2).first.strip
-    raise Error, "Release notes are empty" if notes.empty?
-
-    notes
   end
 
   def git(*arguments)
@@ -111,16 +129,18 @@ class Release
     return if response.is_a?(Net::HTTPNotFound)
     raise Error, "RubyGems lookup returned HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
 
-    value = JSON.parse(response.body)
-    raise Error, "RubyGems returned invalid metadata" unless value.is_a?(Hash)
+    metadata = JSON.parse(response.body)
+    raise Error, "RubyGems returned invalid metadata" unless metadata.is_a?(Hash)
 
-    value
+    metadata
+  rescue JSON::ParserError
+    raise Error, "RubyGems returned invalid JSON"
   end
 
   def publish(decision)
     if decision == :push
       # 不自动重放上传；即使连接中断，服务端也可能已经接受这个版本。
-      accepted = system(RbConfig.ruby, "-S", "gem", "push", @artifact, "--host", HOST)
+      accepted = @uploader.call(RbConfig.ruby, "-S", "gem", "push", @artifact, "--host", HOST)
       puts "Upload command succeeded: #{accepted == true}; verifying registry and download."
     end
     verify_remote!
@@ -130,12 +150,11 @@ class Release
   def verify_remote!
     12.times do |attempt|
       begin
-        value = metadata
-        if value
-          self.class.decision(value, tag_commit: nil, head: nil, ref_type: "tag",
-                                     version: @spec.version.to_s, checksum: @checksum)
-          response = request("/downloads/#{@spec.file_name}")
-          return true if response.is_a?(Net::HTTPSuccess) && Digest::SHA256.hexdigest(response.body) == @checksum
+        published = metadata
+        if published
+          self.class.decision(published, tag_commit: nil, head: nil, ref_type: "tag",
+                                         version: @spec.version.to_s, checksum: @checksum)
+          return true if verified_download?
         end
       rescue IOError, SystemCallError, SocketError, Timeout::Error, OpenSSL::SSL::SSLError => error
         warn "RubyGems readback pending: #{error.class}"
@@ -144,12 +163,20 @@ class Release
     end
     raise Error, "Upload outcome is unconfirmed. Check RubyGems SHA256 #{@checksum} before retrying this job."
   end
+
+  def verified_download?
+    response = request("/downloads/#{@spec.file_name}")
+    return false unless response.is_a?(Net::HTTPSuccess)
+    return true if Digest::SHA256.hexdigest(response.body) == @checksum
+
+    raise Error, "Downloaded gem SHA256 differs from CI artifact #{@checksum}"
+  end
 end
 
 if $PROGRAM_NAME == __FILE__
   abort "Usage: bundle exec ruby script/release.rb prepare|publish PATH.gem" unless ARGV.size == 2
   begin
-    Release.new(ARGV.fetch(1)).run(ARGV.fetch(0))
+    Release.new(ARGV.fetch(1)).run(ARGV.fetch(0), prepared: ENV.fetch("PREPARED_DECISION", nil))
   rescue Release::Error => error
     abort "release: #{error.message}"
   end

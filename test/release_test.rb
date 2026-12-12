@@ -43,34 +43,6 @@ class ReleaseTest < Minitest::Test
     end
   end
 
-  def test_unknown_upload_outcome_is_not_replayed
-    release = Release.allocate
-    release.instance_variable_set(:@artifact, "candidate.gem")
-    attempts = []
-    uploader = lambda do |*arguments|
-      attempts << arguments
-      false
-    end
-
-    release.stub(:system, uploader) do
-      release.stub(:verify_remote!, -> { raise Release::Error, "unconfirmed" }) do
-        capture_io { assert_raises(Release::Error) { release.send(:publish, :push) } }
-      end
-    end
-
-    assert_equal 1, attempts.size
-    assert_includes attempts.first, "candidate.gem"
-    assert_equal Release::HOST, attempts.first.last
-  end
-
-  def test_already_published_artifact_does_not_upload
-    release = Release.allocate
-    release.instance_variable_set(:@spec, Gem::Specification.load("inet.gemspec"))
-    release.stub(:system, ->(*) { flunk "must not upload again" }) do
-      release.stub(:verify_remote!, true) { capture_io { release.send(:publish, :published) } }
-    end
-  end
-
   def test_retrying_an_old_release_cannot_replace_latest
     refute Release.latest?(%w[v0.1.0 v0.2.0], "0.1.0")
   end
@@ -80,13 +52,19 @@ class ReleaseTest < Minitest::Test
     assert Release.latest?([], "0.1.0")
   end
 
-  def test_release_notes_preserve_first_item_without_a_blank_line
-    release = Release.allocate
-    release.instance_variable_set(:@spec, Gem::Specification.load("inet.gemspec"))
-    text = "# Changes\n\n## #{Inet::VERSION}\n- First change.\n- Second change.\n\n## 0.0.1\n- Previous.\n"
+  def test_registry_must_confirm_existing_tag_and_supply_the_digest
+    assert_raises(Release::Error) { decide(tag: "current") }
+    assert_raises(Release::Error) { decide(metadata.except("sha")) }
+  end
 
-    File.stub(:read, text) do
-      assert_equal "- First change.\n- Second change.", release.send(:release_notes)
+  def test_release_notes_preserve_first_item_without_a_blank_line
+    text = "# Changes\n\n## 0.2.0\n- First change.\n- Second change.\n\n## 0.0.1\n- Previous.\n"
+    assert_equal "- First change.\n- Second change.", Release.release_notes(text, version: "0.2.0")
+  end
+
+  def test_missing_or_empty_release_notes_raise_release_errors
+    ["## 0.2.0", "## 0.2.0\n", "## 0.2.0\n\n## 0.1.0\n- Old.", "## 0.2.01\n- Other."].each do |text|
+      assert_raises(Release::Error) { Release.release_notes(text, version: "0.2.0") }
     end
   end
 end

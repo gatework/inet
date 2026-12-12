@@ -77,6 +77,8 @@ module PackageVerification
     output, status = Open3.capture2e(env, RbConfig.ruby, *, chdir: directory)
     raise "Isolated package check failed: #{output}" unless status.success?
   end
+
+  private_class_method :install_and_load, :copy_dependencies, :run
 end
 
 if $PROGRAM_NAME == __FILE__
